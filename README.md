@@ -4,7 +4,8 @@ Starter repository for the **HackerRank Orchestrate** 24-hour hackathon.
 
 ## Message Notification Router
 
-Build an AI-powered system for WhatsApp that decides which messages deserve immediate attention, which should wait, and which should be muted.
+Build an AI-powered system for WhatsApp that 
+ decides which messages deserve immediate attention, which should wait, and which should be muted.
 
 The system must reason over multimodal messages, including text messages, image posters/screenshots, and voice notes.
 
@@ -128,3 +129,67 @@ Before submitting, confirm:
 - `output.csv` has one row per row in `dataset/messages.csv`.
 - `output.csv` has the exact required columns in the exact required order.
 - Your runnable code and setup instructions are included in `code.zip`.
+
+---
+
+## Solution Setup & Run
+
+This repository ships a complete Python solution in `code/`.
+
+### Requirements
+
+- Python 3.10+
+- At least one of the following API key pools (comma-separated for multiple keys):
+  - Groq: `GROQ_API_KEYS`
+  - OpenRouter: `OPENROUTER_API_KEYS`
+  - Google Gemini: `GEMINI_API_KEYS`
+
+### Setup
+
+```bash
+python -m venv .venv
+.venv/Scripts/activate        # Windows
+source .venv/bin/activate     # macOS / Linux
+pip install -r requirements.txt
+```
+
+Add your key pools to `.env` at the repo root (the app resolves `.env` from the repository root). Keys within a pool are comma-separated; the legacy singular variables (`GROQ_API_KEY`, `OPENROUTER_API_KEY`, `GEMINI_API_KEY`) are also accepted:
+
+```text
+GROQ_API_KEYS=your_key_1,your_key_2
+OPENROUTER_API_KEYS=your_key_1
+GEMINI_API_KEYS=your_key_1,your_key_2
+GEMINI_MODEL_CHAIN=gemini-2.5-flash,gemini-2.5-flash-lite
+```
+
+`GEMINI_MODEL_CHAIN` is optional; it defines the priority-ordered Gemini model chain and is comma-separated. When unset it defaults to `gemini-2.5-flash-lite`.
+
+### Run
+
+```bash
+python code/main.py
+```
+
+The pipeline:
+
+1. Loads all datasets from `dataset/`.
+2. Runs every row of `dataset/messages.csv` through deterministic guardrails (business scam URL checks, explicit group mutes, notification fatigue) plus a deterministic intent pre-classifier (short greetings, promotional spam) that short-circuit without the LLM.
+3. Builds a rich, personalized context payload (user behavior, sender relationship, group status, business history, media, daily summary) and asks the router for a `notify` / `digest` / `mute` decision with structured JSON output.
+4. Routes each message through an **exact, modality-based, multi-key rotation chain** with structured JSON output. The provider chain depends strictly on the message's modality:
+   - **Text messages** → **Groq** first (`llama-3.3-70b-versatile`, `gpt-oss-20b`) across every `GROQ_API_KEYS` key, then **OpenRouter** (`nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free`) across every `OPENROUTER_API_KEYS` key, then **Gemini** (the `GEMINI_MODEL_CHAIN` priority chain, defaulting to `gemini-2.5-flash-lite`) across every `GEMINI_API_KEYS` key.
+   - **Image messages** → **OpenRouter** first (`nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free`, `google/gemma-4-31b-it:free`) across every `OPENROUTER_API_KEYS` key, escalating to **Gemini** on *any* OpenRouter error (not just 429), then **Gemini** (native `genai.upload_file` uploads + data-URL `image_url` parts) across every `GEMINI_API_KEYS` key.
+   - **Voice messages** → **Gemini only** (native `genai.upload_file` uploads + `input_audio` parts) across every `GEMINI_API_KEYS` key.
+   On a rate-limit or quota error (429), the router logs a warning and rotates instantly to the next key. Image-mode OpenRouter escalates to Gemini on any failure; other providers re-raise non-429 errors immediately so they surface and retry.
+5. Throttles strictly with a 20-second sleep **before every** LLM request in the orchestrator to stay below the API rate ceiling.
+6. Writes one row per message to `dataset/output.csv` with columns
+   `message_id,action,message_type,reason,confidence,evidence_message_ids`.
+
+The router degrades gracefully: if every provider, key, and model in the chain fails after retries, a safe `digest` fallback is produced so every message still gets a row.
+
+### Repackaging
+
+```bash
+python package_submission.py
+```
+
+creates `code.zip` containing `code/`, `requirements.txt`, and `README.md`.
